@@ -19,6 +19,8 @@ from dataclasses import dataclass, field, asdict
 from datetime import datetime, timedelta
 from typing import Literal
 
+from .signals import call_flags
+
 # ---------------------------------------------------------------- псевдонимизация
 
 def pseudonym(msisdn: str, shared_key: bytes) -> str:
@@ -71,7 +73,6 @@ class BridgeResponse:
         return d
 
 
-_RISK = {"contact": 0, "regular": 0, "virtual_or_intl": 1, "spoof_suspected": 2, "marked_fraud": 2}
 
 
 class OperatorNode:
@@ -91,22 +92,11 @@ class OperatorNode:
         st = self._subs.get(pid)
         if st is None:
             return BridgeResponse(request_id=request_id, covered=False)
-        w30, w24 = at - timedelta(minutes=30), at - timedelta(hours=24)
-        unknown = [c for c in st.calls if not c.in_contacts_history and c.caller_category != "contact"]
-        recent = [c for c in unknown if c.start >= w30]
-        active = [c for c in st.calls if c.minutes is None or c.start + timedelta(minutes=c.minutes) >= at]
-        minutes = sum((c.minutes if c.minutes is not None else (at - c.start).total_seconds() / 60) for c in recent)
-        return BridgeResponse(
-            request_id=request_id,
-            covered=True,
-            call_active_now=int(bool(active)),
-            unknown_call_30m=int(bool(recent)),
-            unknown_call_minutes_30m=round(minutes, 1),
-            caller_risk=max((_RISK[c.caller_category] for c in recent), default=0),
-            unknown_calls_24h=sum(c.start >= w24 for c in unknown),
-            sim_swap_7d=int(st.last_sim_swap is not None and at - st.last_sim_swap <= timedelta(days=7)),
-            call_forwarding_on=int(st.call_forwarding_on),
-        )
+        calls = [((at - c.start).total_seconds() / 60, c.minutes, c.caller_category, c.in_contacts_history)
+                 for c in st.calls if c.start <= at]
+        swap_days = None if st.last_sim_swap is None else (at - st.last_sim_swap).total_seconds() / 86400
+        return BridgeResponse(request_id=request_id, covered=True,
+                              **call_flags(calls, swap_days, st.call_forwarding_on))
 
 
 # ---------------------------------------------------------------- сам Мост
@@ -170,7 +160,9 @@ def decide(score: float, tx: dict, resp: BridgeResponse, thr_pause: float, thr_h
     if tx.get("recipient_in_drop_db"):
         return Decision(score, "блокировать", ["получатель в базе дропов ФинЦЕРТ"])
     if resp.covered:
-        if resp.call_active_now:
+        if resp.call_active_now and resp.unknown_call_30m:
+            why.append("клиент прямо сейчас разговаривает по телефону, и за 30 мин был звонок с незнакомого номера")
+        elif resp.call_active_now:
             why.append("клиент прямо сейчас разговаривает по телефону")
         if resp.unknown_call_minutes_30m >= 10:
             why.append(f"за 30 мин {resp.unknown_call_minutes_30m:.0f} мин разговора с незнакомым номером")
@@ -194,3 +186,15 @@ CLIENT_MESSAGE = (
     "с незнакомым номером. Сотрудники банка НИКОГДА не просят переводить деньги на "
     "«безопасный счёт». Положите трубку и перезвоните в банк по номеру на карте."
 )
+CLIENT_MESSAGE_GENERIC = (
+    "Перевод приостановлен для дополнительной проверки. Мы свяжемся с вами по номеру, "
+    "указанному в договоре. Сотрудники банка никогда не просят переводить деньги на «безопасный счёт»."
+)
+
+
+def client_message(resp: "BridgeResponse") -> str:
+    """Текст для клиента при паузе. Про «незнакомый номер» говорим, только если разговор идёт
+    сейчас И за последние 30 минут был звонок с незнакомого номера; иначе — нейтральный текст."""
+    if resp.covered and resp.call_active_now and resp.unknown_call_30m:
+        return CLIENT_MESSAGE
+    return CLIENT_MESSAGE_GENERIC

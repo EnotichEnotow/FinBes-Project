@@ -1,30 +1,70 @@
 {
  "scenarios": [
   {
-   "Сценарий": "Пенсионерка, 180 тыс., «служба безопасности» на линии 25 мин",
+   "Сценарий": "Анна, 40 тыс. новому получателю — подозрительных звонков нет",
    "HTTP": 200,
-   "decision": "пауза + доверенное лицо",
-   "score": 0.9752,
+   "transfer_id": "TR-81e3a0ea",
+   "status": "выполнен",
+   "decision": "пропустить",
+   "score": 0.0071,
    "model": "Банк + Мост",
-   "score_bank_only": 0.1656,
+   "score_bank_only": 0.0566,
    "decision_bank_only": "умная пауза",
    "explanation": [
-    "клиент прямо сейчас разговаривает по телефону",
-    "за 30 мин 25 мин разговора с незнакомым номером",
-    "номер звонившего виртуальный/международный или похож на подмену",
     "новый получатель"
    ],
    "bridge": {
     "used": true,
-    "route_token": "f39f0daa0504d99187896a465e0d0511c20e55bb",
-    "request_id": "RB-1a9f3ceab183",
+    "route_token": "322559e9f63653c5a09712cd7636ed04df58f05e",
+    "request_id": "RB-568d222da7f7",
     "operator": "Оператор-А",
     "covered": true,
     "timings_ms": {
      "подготовка и шифрование запроса": 8,
      "Мост + оператор (сеть, проверки)": 16,
      "проверка подписи и расшифровка ответа": 1,
-     "итого": 26
+     "итого": 25
+    }
+   },
+   "flags": {
+    "covered": true,
+    "call_active_now": 0,
+    "call_forwarding_on": 0,
+    "caller_risk": 0,
+    "sim_swap_7d": 0,
+    "unknown_call_30m": 0,
+    "unknown_call_minutes_30m": 0.0,
+    "unknown_calls_24h": 0
+   },
+   "client_message": null
+  },
+  {
+   "Сценарий": "Тот же перевод — «служба безопасности» на линии уже 35 мин",
+   "HTTP": 200,
+   "transfer_id": "TR-86b8e07a",
+   "status": "приостановлен",
+   "decision": "пауза + доверенное лицо",
+   "score": 0.9936,
+   "model": "Банк + Мост",
+   "score_bank_only": 0.0566,
+   "decision_bank_only": "умная пауза",
+   "explanation": [
+    "клиент прямо сейчас разговаривает по телефону, и за 30 мин был звонок с незнакомого номера",
+    "за 30 мин 30 мин разговора с незнакомым номером",
+    "номер звонившего виртуальный/международный или похож на подмену",
+    "новый получатель"
+   ],
+   "bridge": {
+    "used": true,
+    "route_token": "322559e9f63653c5a09712cd7636ed04df58f05e",
+    "request_id": "RB-c79d839ed7cb",
+    "operator": "Оператор-А",
+    "covered": true,
+    "timings_ms": {
+     "подготовка и шифрование запроса": 2,
+     "Мост + оператор (сеть, проверки)": 11,
+     "проверка подписи и расшифровка ответа": 2,
+     "итого": 15
     }
    },
    "flags": {
@@ -34,54 +74,20 @@
     "caller_risk": 1,
     "sim_swap_7d": 0,
     "unknown_call_30m": 1,
-    "unknown_call_minutes_30m": 25.0,
+    "unknown_call_minutes_30m": 30.0,
     "unknown_calls_24h": 1
    },
    "client_message": "Перевод приостановлен на 2 часа. Мы видим, что во время перевода вы разговариваете с незнакомым номером. Сотрудники банка НИКОГДА не просят переводить деньги на «безопасный счёт». Положите трубку и перезвоните в банк по номеру на карте."
   },
   {
-   "Сценарий": "Покупка машины, 180 тыс., подозрительных звонков нет",
+   "Сценарий": "Захват аккаунта: SIM заменена 2 дня назад, новое устройство, 95 тыс.",
    "HTTP": 200,
-   "decision": "пропустить",
-   "score": 0.0018,
-   "model": "Банк + Мост",
-   "score_bank_only": 0.0477,
-   "decision_bank_only": "умная пауза",
-   "explanation": [
-    "новый получатель"
-   ],
-   "bridge": {
-    "used": true,
-    "route_token": "f0694377b9fdf5e06ac68fa686ea2cc33a125c32",
-    "request_id": "RB-25723eaf008d",
-    "operator": "Оператор-А",
-    "covered": true,
-    "timings_ms": {
-     "подготовка и шифрование запроса": 6,
-     "Мост + оператор (сеть, проверки)": 11,
-     "проверка подписи и расшифровка ответа": 2,
-     "итого": 18
-    }
-   },
-   "flags": {
-    "covered": true,
-    "call_active_now": 0,
-    "call_forwarding_on": 0,
-    "caller_risk": 0,
-    "sim_swap_7d": 0,
-    "unknown_call_30m": 0,
-    "unknown_call_minutes_30m": 0,
-    "unknown_calls_24h": 0
-   },
-   "client_message": null
-  },
-  {
-   "Сценарий": "Захват аккаунта: SIM заменена 2 дня назад, новое устройство",
-   "HTTP": 200,
+   "transfer_id": "TR-0abe710a",
+   "status": "приостановлен",
    "decision": "умная пауза",
-   "score": 0.797,
+   "score": 0.9467,
    "model": "Банк + Мост",
-   "score_bank_only": 0.7241,
+   "score_bank_only": 0.7412,
    "decision_bank_only": "умная пауза",
    "explanation": [
     "SIM-карта заменена менее 7 дней назад",
@@ -89,15 +95,15 @@
    ],
    "bridge": {
     "used": true,
-    "route_token": "22b15ebb9fda05874cb5d2a26a381c2ec8bc4466",
-    "request_id": "RB-7cca43e7109e",
+    "route_token": "01e4c3463b911b46bc1a61744e3466a68917c5dc",
+    "request_id": "RB-7fabd42d8303",
     "operator": "Оператор-А",
     "covered": true,
     "timings_ms": {
-     "подготовка и шифрование запроса": 7,
+     "подготовка и шифрование запроса": 6,
      "Мост + оператор (сеть, проверки)": 12,
      "проверка подписи и расшифровка ответа": 1,
-     "итого": 21
+     "итого": 19
     }
    },
    "flags": {
@@ -107,18 +113,20 @@
     "caller_risk": 0,
     "sim_swap_7d": 1,
     "unknown_call_30m": 0,
-    "unknown_call_minutes_30m": 0,
+    "unknown_call_minutes_30m": 0.0,
     "unknown_calls_24h": 0
    },
-   "client_message": null
+   "client_message": "Перевод приостановлен для дополнительной проверки. Мы свяжемся с вами по номеру, указанному в договоре. Сотрудники банка никогда не просят переводить деньги на «безопасный счёт»."
   },
   {
    "Сценарий": "Клиент без согласия на Мост, 120 тыс.",
    "HTTP": 200,
+   "transfer_id": "TR-865cd9a4",
+   "status": "приостановлен",
    "decision": "умная пауза",
-   "score": 0.1337,
+   "score": 0.1806,
    "model": "Только банк",
-   "score_bank_only": 0.1337,
+   "score_bank_only": 0.1806,
    "decision_bank_only": "умная пауза",
    "explanation": [
     "новый получатель"
@@ -128,7 +136,7 @@
     "reason": "клиент не давал согласия на Мост"
    },
    "flags": null,
-   "client_message": null
+   "client_message": "Перевод приостановлен для дополнительной проверки. Мы свяжемся с вами по номеру, указанному в договоре. Сотрудники банка никогда не просят переводить деньги на «безопасный счёт»."
   }
  ],
  "attacks": [
@@ -177,44 +185,74 @@
    "Атака": "Задним числом изменить запись журнала аудита",
    "Ожидалось": 409,
    "Получено": 409,
-   "Ответ": "цепочка до подмены цела: True; после — нарушена в записи №7",
+   "Ответ": "цепочка до подмены цела: True; после — нарушена в записи №6",
    "Отражена": true
   }
  ],
  "latency": {
   "запросов": 15,
-  "медиана_мс": 14,
-  "мин_мс": 13,
-  "макс_мс": 20
+  "медиана_мс": 17,
+  "мин_мс": 14,
+  "макс_мс": 26
  },
  "visibility": {
   "Мост видит": {
-   "request_id": "RB-1a9f3ceab183",
+   "request_id": "RB-568d222da7f7",
    "заголовок": {
     "version": "RB/1",
-    "request_id": "RB-1a9f3ceab183",
-    "ts": 1796222627,
-    "nonce": "uDvGWjwg4LItBD/0u1VFWw==",
+    "request_id": "RB-568d222da7f7",
+    "ts": 1796226209,
+    "nonce": "nWHvGqIwCGdD3dyKK8lMOA==",
     "bank": "Банк-Б",
     "operator": "Оператор-А",
-    "route_token": "f39f0daa0504d99187896a465e0d0511c20e55bb",
-    "consent_id": "CNS-17f6631c",
+    "route_token": "322559e9f63653c5a09712cd7636ed04df58f05e",
+    "consent_id": "CNS-e05fd936",
     "purpose": "transfer_check",
-    "ephemeral_public": "nhGRvO54wMr1abB0/N9GzLsKyZz16+vULIkHfKeho4pDzq713xvRCn6WOE91oi1uZLJGVxLesU1/7IekFXAnKQ==",
-    "ukm": "A2DyNm1/l5g=",
+    "ephemeral_public": "GTEm0G+j9QHSqmirt4xpgKeysHeiOJpmMvGzHx8ub9++jmoSY8kGBvFv2ieA47o6nWYXaaoKzCk3p6GMBap5yQ==",
+    "ukm": "YQMSCpyGUDs=",
     "cipher": "GOST R 34.12-2015 Kuznyechik-CTR + OMAC; VKO GOST R 34.10-2012; KDF Streebog-256"
    },
-   "тело (зашифровано)": "NdkdzRmeCvyp+FtR8AyJZeGb+RTN+8B/qv3D6GdPR6r2htEm…"
+   "тело (зашифровано)": "foL8naMka0EqVyfmu3XQ061QWklCmJlMisUCQ9Ns4ABFWmcw…"
   },
   "Оператор видит": {
-   "request_id": "RB-1a9f3ceab183",
+   "request_id": "RB-568d222da7f7",
    "видит оператор": {
     "purpose": "transfer_check",
-    "request_id": "RB-1a9f3ceab183",
-    "route_token": "f39f0daa0504d99187896a465e0d0511c20e55bb",
-    "ts": 1796222627
+    "request_id": "RB-568d222da7f7",
+    "route_token": "322559e9f63653c5a09712cd7636ed04df58f05e",
+    "ts": 1796226209
    }
   }
  },
- "crypto_backend": "C (gostc)"
+ "crypto_backend": "C (gostc)",
+ "pause_outcome": {
+  "transfer_id": "TR-86b8e07a",
+  "history": [
+   [
+    "18:43:29",
+    "приостановлен",
+    "пауза + доверенное лицо"
+   ],
+   [
+    "18:43:29",
+    "отменён клиентом",
+    "клиент отменил после предупреждения"
+   ]
+  ]
+ },
+ "bridge_down": {
+  "HTTP": 200,
+  "status": "приостановлен",
+  "decision": "умная пауза",
+  "model": "Только банк",
+  "bridge": {
+   "used": true,
+   "error": "503: узел http://127.0.0.1:8002 недоступен: ConnectionError",
+   "fallback": "решение принято банковской моделью без сигналов оператора"
+  },
+  "explanation": [
+   "новый получатель",
+   "Мост недоступен — решение по данным банка"
+  ]
+ }
 }

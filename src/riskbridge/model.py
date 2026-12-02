@@ -113,3 +113,64 @@ def mask_coverage(d: pd.DataFrame, coverage: float, seed: int = 0) -> pd.DataFra
         d[c] = d[c].astype(float)
         d.loc[m, c] = np.nan
     return d
+
+
+# ---------------------------------------------------------------- логика реального API банка
+API_MIN_AMOUNT = 10_000     # банк обращается к Мосту только для нового получателя и суммы от 10 тыс. руб.
+
+
+def api_mask(d: pd.DataFrame) -> np.ndarray:
+    """Переводы, по которым API банка запрашивает Мост (при наличии согласия клиента)."""
+    return ((d.new_recipient == 1) & (d.amount >= API_MIN_AMOUNT)).to_numpy()
+
+
+def api_policy_flags(d: pd.DataFrame, p_bank: np.ndarray, p_bridge: np.ndarray | None,
+                     thr_bank: float, thr_bridge: float | None, capacity: int,
+                     consent_share: float = 1.0, seed: int = 0, thr_fallback: float | None = None) -> np.ndarray:
+    """Повторяет решение services.transfer на целом месяце:
+    * сигналы оператора есть только у переводов из api_mask (и только у клиентов с согласием);
+    * для них — модель «Банк + Мост» со своим порогом, для остальных — модель «Только банк»;
+    * если перевод требует запроса к Мосту, но сигналов нет (нет согласия) — порог thr_fallback
+      (порог политики «Только банк»);
+    * получатель из базы дропов блокируется всегда;
+    * при перегрузке операторы проверяют переводы с наибольшей вероятностью мошенничества."""
+    m = np.zeros(len(d), dtype=bool)
+    need = np.zeros(len(d), dtype=bool)
+    if p_bridge is not None:
+        need = api_mask(d)
+        m = need.copy()
+        if consent_share < 1.0:
+            rng = np.random.default_rng(seed)
+            clients = d.client_id.unique()
+            ok = set(clients[rng.random(len(clients)) < consent_share])
+            m = m & d.client_id.isin(ok).to_numpy()
+    p = np.where(m, p_bridge if p_bridge is not None else p_bank, p_bank)
+    thr_other = np.where(need & ~m, thr_fallback if thr_fallback is not None else thr_bank, thr_bank)
+    flagged = np.where(m, p >= (thr_bridge if thr_bridge is not None else 1.0), p_bank >= thr_other)
+    if flagged.sum() > capacity:
+        top = np.argsort(-np.where(flagged, p, -1.0))[:capacity]
+        flagged = np.zeros(len(p), dtype=bool)
+        flagged[top] = True
+    return flagged | (d.recipient_in_drop_db.to_numpy() == 1)
+
+
+def tune_api_thresholds(d: pd.DataFrame, p_bank: np.ndarray, p_bridge: np.ndarray | None, capacity: int,
+                        evaluate, n_grid: int = 40) -> tuple[float, float | None]:
+    """Подобрать пороги политики API на валидационном месяце по минимуму
+    «потери клиентов + стоимость ложных тревог» (сетка по квантилям)."""
+    y, amt = d.is_fraud.values, d.amount.values
+    qs = np.linspace(0.5, 0.9995, n_grid)
+    if p_bridge is None:
+        grid_b = np.unique(np.quantile(p_bank, qs))
+        costs = [evaluate(y, amt, api_policy_flags(d, p_bank, None, t, None, capacity)).total_cost for t in grid_b]
+        return float(grid_b[int(np.argmin(costs))]), None
+    m = api_mask(d)
+    grid_u = np.unique(np.quantile(p_bank[~m], qs))
+    grid_m = np.unique(np.quantile(p_bridge[m], np.linspace(0.3, 0.999, n_grid)))
+    best = (np.inf, None, None)
+    for tu in grid_u:
+        for tm in grid_m:
+            c = evaluate(y, amt, api_policy_flags(d, p_bank, p_bridge, tu, tm, capacity)).total_cost
+            if c < best[0]:
+                best = (c, float(tu), float(tm))
+    return best[1], best[2]

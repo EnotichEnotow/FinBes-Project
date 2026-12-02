@@ -33,7 +33,8 @@ from riskbridge.protocol import AuditLog, Identity, build_request, create_pki, l
 
 PKI = ROOT / "pki"
 BANK, BRIDGE, OPER = "http://127.0.0.1:8001", "http://127.0.0.1:8002", "http://127.0.0.1:8003"
-LOG: dict = {"scenarios": [], "attacks": [], "latency": {}, "visibility": {}, "crypto_backend": backend()}
+LOG: dict = {"scenarios": [], "attacks": [], "latency": {}, "visibility": {}, "crypto_backend": backend(),
+            "pause_outcome": {}, "bridge_down": {}}
 
 
 def start(factory: str, port: int) -> subprocess.Popen:
@@ -61,11 +62,14 @@ def post(url, payload=None, **kw):
     return r.status_code, (r.json() if r.headers.get("content-type", "").startswith("application/json") else r.text)
 
 
+ANNA = "+7 900 111-22-33"
+TX = {"client_id": "anna", "amount": 40_000, "hour": 14, "session_minutes": 6}   # один и тот же перевод
+
+
 def setup():
     # абоненты у оператора и клиенты в банке
     people = [
-        ("victim", "+7 900 111-22-33", 71, 9_000, True),
-        ("buyer", "+7 900 444-55-66", 45, 12_000, False),
+        ("anna", ANNA, 71, 9_000, True),
         ("ato", "+7 900 777-88-99", 34, 15_000, False),
         ("noconsent", "+7 900 222-33-44", 68, 8_000, False),
         ("bench", "+7 900 555-00-11", 40, 10_000, False),
@@ -76,36 +80,43 @@ def setup():
         post(f"{BANK}/test/client", {"client_id": cid, "msisdn": phone, "age": age, "avg_amount": avg,
                                      "tenure_years": 12, "trusted_person": trusted})
     print("  оператор → Мост: регистрация маршрутов", post(f"{OPER}/admin/sync")[1])
-    for cid in ["victim", "buyer", "ato", "bench", "spy"]:
+    for cid in ["anna", "ato", "bench", "spy"]:
         post(f"{BANK}/v1/clients/{cid}/consent")
-    # «мошенник на линии» у пенсионерки: звонок с виртуального номера идёт 25 минут
-    post(f"{OPER}/test/call", {"msisdn": "+7 900 111-22-33", "minutes_ago": 25, "minutes": None,
-                               "caller_category": "virtual_or_intl"})
-    # покупатель машины: 40 минут назад говорил с дочерью (номер из контактов)
-    post(f"{OPER}/test/call", {"msisdn": "+7 900 444-55-66", "minutes_ago": 40, "minutes": 6,
+    # 40 минут назад Анне звонила дочь (номер из контактов) — обычная жизнь
+    post(f"{OPER}/test/call", {"msisdn": ANNA, "minutes_ago": 40, "minutes": 6,
                                "caller_category": "contact", "in_contacts_history": True})
     # захват аккаунта: SIM-карту перевыпустили 2 дня назад
     post(f"{OPER}/test/sim_swap", {"msisdn": "+7 900 777-88-99", "days_ago": 2})
 
 
+def run_case(title, payload):
+    code, r = post(f"{BANK}/v1/transfers", payload)
+    LOG["scenarios"].append({"Сценарий": title, "HTTP": code, **r})
+    b = r["bridge"]
+    fl = r.get("flags") or {}
+    print(f"\n  ▶ {title}\n    без Моста: {r['decision_bank_only']} (скоринг {r['score_bank_only']})"
+          f"\n    с Мостом:  {r['decision']} → статус «{r['status']}» (скоринг {r['score']}, модель «{r['model']}»)"
+          + (f"\n    флаги: идёт звонок={fl.get('call_active_now')}, минут с незнакомым за 30 мин={fl.get('unknown_call_minutes_30m')}, "
+             f"риск номера={fl.get('caller_risk')}" if fl.get("covered") else "")
+          + f"\n    Мост: {b.get('timings_ms', b.get('reason', b.get('error', '-')))}"
+          + (f"\n    причины: {'; '.join(r['explanation'])}" if r['explanation'] else ""))
+    return r
+
+
 def scenarios():
-    cases = [
-        ("Пенсионерка, 180 тыс., «служба безопасности» на линии 25 мин", "victim",
-         {"amount": 180_000, "session_minutes": 9}),
-        ("Покупка машины, 180 тыс., подозрительных звонков нет", "buyer",
-         {"amount": 180_000, "session_minutes": 6}),
-        ("Захват аккаунта: SIM заменена 2 дня назад, новое устройство", "ato",
-         {"amount": 95_000, "new_device_72h": 1, "session_minutes": 1.5}),
-        ("Клиент без согласия на Мост, 120 тыс.", "noconsent", {"amount": 120_000}),
-    ]
-    for title, cid, tx in cases:
-        code, r = post(f"{BANK}/v1/transfers", {"client_id": cid, "hour": 14, **tx})
-        LOG["scenarios"].append({"Сценарий": title, "HTTP": code, **r})
-        b = r["bridge"]
-        print(f"\n  ▶ {title}\n    без Моста: {r['decision_bank_only']} (скоринг {r['score_bank_only']})"
-              f"\n    с Мостом:  {r['decision']} (скоринг {r['score']}, модель «{r['model']}»)"
-              f"\n    Мост: {b.get('timings_ms', b.get('reason', b.get('error', '-')))}"
-              + (f"\n    причины: {'; '.join(r['explanation'])}" if r['explanation'] else ""))
+    print("  Один клиент (71 год, обычный перевод ~9 тыс.), один получатель, одна сумма — 40 000 руб.")
+    run_case("Анна, 40 тыс. новому получателю — подозрительных звонков нет", TX)
+    # мошенник звонит с виртуального номера и разговор идёт уже 35 минут (случай из ревью)
+    post(f"{OPER}/test/call", {"msisdn": ANNA, "minutes_ago": 35, "minutes": None, "caller_category": "virtual_or_intl"})
+    r = run_case("Тот же перевод — «служба безопасности» на линии уже 35 мин", TX)
+    print(f"    сообщение клиенту: {r['client_message']}")
+    if r["status"] == "приостановлен":
+        code, c = post(f"{BANK}/v1/transfers/{r['transfer_id']}/cancel")
+        LOG["pause_outcome"] = {"transfer_id": r["transfer_id"], "history": c.get("history")}
+        print(f"    клиент прочитал предупреждение и отменил перевод → статус «{c['status']}»")
+    run_case("Захват аккаунта: SIM заменена 2 дня назад, новое устройство, 95 тыс.",
+             {"client_id": "ato", "amount": 95_000, "hour": 14, "new_device_72h": 1, "session_minutes": 1.5})
+    run_case("Клиент без согласия на Мост, 120 тыс.", {"client_id": "noconsent", "amount": 120_000, "hour": 14})
 
 
 def visibility():
@@ -128,7 +139,7 @@ def attacks():
         fake_ca = CertificateAuthority("Поддельный УЦ")
         kp = KeyPair.generate()
         fake = Identity("Банк-Б", "bank", kp, fake_ca.issue("Банк-Б", "bank", kp.public))
-        token = requests.get(f"{BANK}/test/build_request/victim").json()["header"]["route_token"]
+        token = requests.get(f"{BANK}/test/build_request/anna").json()["header"]["route_token"]
         rt = requests.get(f"{BRIDGE}/v1/route/{token}").json()
         msg, _ = build_request(fake, rt["cert"], unb64(load_pki(PKI, "ca")["public"]), token, "CNS-x")
         return post(f"{BRIDGE}/v1/risk-signals", msg)
@@ -137,14 +148,14 @@ def attacks():
     # 2. Подмена шифротекста в пути («злонамеренный» Мост)
     def mitm():
         post(f"{BRIDGE}/test/mitm", {"enabled": True})
-        code, r = post(f"{BANK}/v1/transfers", {"client_id": "victim", "amount": 50_000, "hour": 14})
+        code, r = post(f"{BANK}/v1/transfers", {"client_id": "anna", "amount": 50_000, "hour": 14})
         post(f"{BRIDGE}/test/mitm", {"enabled": False})
         return (401 if "error" in r["bridge"] and "401" in r["bridge"]["error"] else code), r["bridge"].get("error", r["bridge"])
     attack("Мост изменил 1 бит зашифрованного запроса", 401, mitm)
 
     # 3. Повторная отправка перехваченного запроса
     def replay():
-        msg = requests.get(f"{BANK}/test/build_request/victim").json()
+        msg = requests.get(f"{BANK}/test/build_request/anna").json()
         first, _ = post(f"{BRIDGE}/v1/risk-signals", msg)
         return post(f"{BRIDGE}/v1/risk-signals", msg) if first == 200 else (first, "первый запрос не прошёл")
     attack("Повтор (replay) перехваченного запроса", 401, replay)
@@ -186,6 +197,17 @@ def latency():
           f"мин {min(ts)}, макс {max(ts)}")
 
 
+def bridge_down(bridge_proc):
+    """Мост выключен: банк должен принять решение своей моделью, а не упасть с ошибкой."""
+    bridge_proc.terminate()
+    bridge_proc.wait(timeout=10)
+    code, r = post(f"{BANK}/v1/transfers", TX)
+    LOG["bridge_down"] = {"HTTP": code, "status": r.get("status"), "decision": r.get("decision"),
+                          "model": r.get("model"), "bridge": r.get("bridge"), "explanation": r.get("explanation")}
+    print(f"\n6) Мост выключен → банк ответил HTTP {code}: «{r.get('decision')}», модель «{r.get('model')}»; "
+          f"{r.get('bridge', {}).get('error')}")
+
+
 def write_report():
     (ROOT / "results").mkdir(exist_ok=True)
     (ROOT / "results/network_demo.json").write_text(json.dumps(LOG, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -197,6 +219,15 @@ def write_report():
     for s in LOG["scenarios"]:
         t = s["bridge"].get("timings_ms", {}).get("итого", s["bridge"].get("reason", "—"))
         md.append(f"| {s['Сценарий']} | {s['decision_bank_only']} | **{s['decision']}** | {s['score_bank_only']} / {s['score']} | {t} | {'; '.join(s['explanation'])} |")
+    po = LOG.get("pause_outcome") or {}
+    if po:
+        md += ["\n## Исход паузы\n", "| Время | Статус | Событие |", "|---|---|---|"]
+        md += [f"| {h[0]} | {h[1]} | {h[2]} |" for h in po.get("history", [])]
+    bd = LOG.get("bridge_down") or {}
+    if bd:
+        md += ["\n## Мост выключен\n",
+               f"Тот же перевод при остановленном Мосте: HTTP {bd['HTTP']}, решение «{bd['decision']}», модель «{bd['model']}». "
+               f"Причина в ответе: {bd['bridge'].get('error')}; {bd['bridge'].get('fallback')}.\n"]
     md += ["\n## Попытки атак\n", "| Атака | Ожидаемый ответ | Получено | Итог |", "|---|---|---|---|"]
     for a in LOG["attacks"]:
         d = a["Ответ"] if isinstance(a["Ответ"], str) else json.dumps(a["Ответ"], ensure_ascii=False)
@@ -230,6 +261,7 @@ def main():
         print("\n5) Попытки атак:")
         attacks()
         latency()
+        bridge_down(procs[1])
         write_report()
         print("\nГотово: results/network_demo.md")
         if keep:

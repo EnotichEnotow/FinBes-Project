@@ -27,7 +27,7 @@ from pydantic import BaseModel
 from . import data as D
 from . import economics as E
 from . import model as M
-from .bridge import CallEvent, OperatorNode, SubscriberState, decide, CLIENT_MESSAGE
+from .bridge import CallEvent, OperatorNode, SubscriberState, client_message, decide
 from .gostsec import CryptoError, b64, canonical, check_certificate, sign, unb64, verify
 from .protocol import (AuditLog, Identity, ReplayCache, bank_read_response, build_request, check_request_signature,
                        load_pki, operator_build_response, operator_open_request, route_token)
@@ -63,6 +63,7 @@ class Client(BaseModel):
     avg_amount: float
     tenure_years: float = 5
     trusted_person: bool = False
+    consent_id: str | None = None      # только для тестов: согласие уже есть
 
 
 class Transfer(BaseModel):
@@ -83,8 +84,11 @@ def _ca_public() -> bytes:
     return unb64(load_pki(PKI, "ca")["public"])
 
 
-def _post(url: str, payload: dict, timeout: float = 10.0) -> dict:
-    r = requests.post(url, json=payload, timeout=timeout)
+def _post(url: str, payload: dict, timeout: float = 3.0) -> dict:
+    try:
+        r = requests.post(url, json=payload, timeout=timeout)
+    except requests.RequestException as e:          # узел недоступен или не ответил вовремя
+        raise HTTPException(503, f"узел {url.split('/v1')[0]} недоступен: {type(e).__name__}")
     if r.status_code >= 400:
         detail = r.json().get("detail", r.text) if r.headers.get("content-type", "").startswith("application/json") else r.text
         raise HTTPException(r.status_code, detail)
@@ -288,16 +292,19 @@ def create_bridge_app() -> FastAPI:
 
 # ======================================================================= БАНК
 def _train_models(seed: int = 42):
+    """Обучить модели и подобрать пороги политики API — те же, что в разделе 5а ноутбука."""
     df = D.generate(seed=seed)
     tr, va = df[df.month == 1], df[df.month == 2]
-    out = {}
+    fitted, pv = {}, {}
     for kind in ("bank", "bridge"):
         cols = M.features(kind)
-        m = M.make_gbm(0).fit(M._prep(tr[cols], False), tr.is_fraud)
-        pv = m.predict_proba(M._prep(va[cols], False))[:, 1]
-        thr, _ = E.best_threshold(va.is_fraud.values, va.amount.values, pv)
-        out[kind] = (m, cols, thr)
-    return out
+        fitted[kind] = (M.make_gbm(0).fit(M._prep(tr[cols], False), tr.is_fraud), cols)
+        pv[kind] = fitted[kind][0].predict_proba(M._prep(va[cols], False))[:, 1]
+    va = va.reset_index(drop=True)
+    thr_bank_only, _ = M.tune_api_thresholds(va, pv["bank"], None, E.CAPACITY, E.evaluate)
+    thr_unmasked, thr_bridge = M.tune_api_thresholds(va, pv["bank"], pv["bridge"], E.CAPACITY, E.evaluate)
+    return {"bank": (*fitted["bank"], thr_unmasked), "bridge": (*fitted["bridge"], thr_bridge),
+            "bank_only_threshold": thr_bank_only}
 
 
 def create_bank_app(name: str = "Банк-Б") -> FastAPI:
@@ -309,15 +316,17 @@ def create_bank_app(name: str = "Банк-Б") -> FastAPI:
     models = _train_models()
     clients: dict[str, dict] = {}
     route_cache: dict[str, dict] = {}
+    transfers: dict[str, dict] = {}
 
     @app.get("/health")
     def health():
-        return {"ok": True, "service": name, "thresholds": {k: round(v[2], 4) for k, v in models.items()}}
+        return {"ok": True, "service": name,
+                "thresholds": {"bank": models["bank"][2], "bridge": models["bridge"][2], "bank_only": models["bank_only_threshold"]}}
 
 
     @app.post("/test/client")
     def t_client(c: Client):
-        clients[c.client_id] = {**c.model_dump(), "consent_id": None}
+        clients[c.client_id] = c.model_dump()
         return {"ok": True}
 
     @app.post("/v1/clients/{client_id}/consent")
@@ -337,7 +346,10 @@ def create_bank_app(name: str = "Банк-Б") -> FastAPI:
         info = {"used": True, "route_token": token}
         t0 = time.perf_counter()
         if token not in route_cache:
-            r = requests.get(f"{BRIDGE_URL}/v1/route/{token}", timeout=10)
+            try:
+                r = requests.get(f"{BRIDGE_URL}/v1/route/{token}", timeout=2)
+            except requests.RequestException as e:
+                raise HTTPException(503, f"Мост недоступен: {type(e).__name__}")
             if r.status_code == 404:
                 return None, {**info, "covered": False, "reason": "оператор абонента не подключён"}
             route_cache[token] = r.json()
@@ -365,7 +377,8 @@ def create_bank_app(name: str = "Банк-Б") -> FastAPI:
                    is_night=int(hour <= 5 or hour >= 23), channel_mobile=t.channel_mobile,
                    recipient_person=int(t.recipient_type == 0), recipient_own=int(t.recipient_type == 2),
                    new_recipient=t.new_recipient, tx_24h=t.tx_24h,
-                   new_recipient_sum_24h=t.amount * t.new_recipient, new_device_72h=t.new_device_72h,
+                   new_recipient_sum_24h=D.new_recipient_sum_24h(t.amount, t.new_recipient, t.tx_24h),
+                   new_device_72h=t.new_device_72h,
                    remote_access_app=t.remote_access_app, recipient_in_drop_db=t.recipient_in_drop_db,
                    client_age=c["age"], tenure_years=c["tenure_years"], session_minutes=t.session_minutes)
         X = pd.DataFrame([row])
@@ -379,9 +392,11 @@ def create_bank_app(name: str = "Банк-Б") -> FastAPI:
             try:
                 flags, bridge_info = ask_bridge(c)
             except HTTPException as e:
-                bridge_info = {"used": True, "error": f"{e.status_code}: {e.detail}"}
+                bridge_info = {"used": True, "error": f"{e.status_code}: {e.detail}",
+                               "fallback": "решение принято банковской моделью без сигналов оператора"}
             except CryptoError as e:
-                bridge_info = {"used": True, "error": f"криптопроверка ответа не пройдена: {e}"}
+                bridge_info = {"used": True, "error": f"криптопроверка ответа не пройдена: {e}",
+                               "fallback": "решение принято банковской моделью без сигналов оператора"}
         elif needs_check:
             bridge_info = {"used": False, "reason": "клиент не давал согласия на Мост"}
 
@@ -395,14 +410,51 @@ def create_bank_app(name: str = "Банк-Б") -> FastAPI:
         resp_obj = BridgeResponse(request_id=bridge_info.get("request_id", "-"), covered=bool(flags and flags.get("covered")),
                                   **({k: flags[k] for k in D.BRIDGE_FEATURES} if flags and flags.get("covered") else {}))
         use_bridge_model = bool(flags and flags.get("covered"))
-        score, thr = (p_br, thr_br) if use_bridge_model else (p_bank, thr_bank)
+        if use_bridge_model:
+            score, thr = p_br, thr_br
+        elif needs_check:     # Мост нужен, но сигналов нет (нет согласия, оператор не подключён, Мост недоступен)
+            score, thr = p_bank, models["bank_only_threshold"]
+        else:
+            score, thr = p_bank, thr_bank
         dec = decide(score, row, resp_obj, thr_pause=thr, thr_hard=0.5, has_trusted_person=c["trusted_person"])
+        if "error" in bridge_info:
+            dec.explanation.append("Мост недоступен — решение по данным банка")
+        status = {"пропустить": "выполнен", "блокировать": "заблокирован"}.get(dec.action, "приостановлен")
+        tid = "TR-" + os.urandom(4).hex()
+        transfers[tid] = {"client_id": t.client_id, "amount": t.amount, "status": status,
+                          "decision": dec.action, "history": [(time.strftime("%H:%M:%S"), status, dec.action)]}
         return {
+            "transfer_id": tid, "status": status,
             "decision": dec.action, "score": round(score, 4), "model": "Банк + Мост" if use_bridge_model else "Только банк",
-            "score_bank_only": round(p_bank, 4), "decision_bank_only": "умная пауза" if p_bank >= thr_bank else "пропустить",
+            "score_bank_only": round(p_bank, 4), "decision_bank_only": "умная пауза" if p_bank >= models["bank_only_threshold"] else "пропустить",
             "explanation": dec.explanation, "bridge": bridge_info, "flags": flags,
-            "client_message": CLIENT_MESSAGE if dec.action != "пропустить" and resp_obj.call_active_now else None,
+            "client_message": client_message(resp_obj) if status == "приостановлен" else None,
         }
+
+    @app.post("/v1/transfers/{tid}/cancel")
+    def cancel(tid: str):
+        """Клиент прочитал предупреждение и отменил перевод — деньги остаются на счёте."""
+        tr = transfers.get(tid) or _deny(404, "перевод не найден")
+        if tr["status"] != "приостановлен":
+            _deny(409, f"перевод в статусе «{tr['status']}», отмена невозможна")
+        tr["status"] = "отменён клиентом"
+        tr["history"].append((time.strftime("%H:%M:%S"), tr["status"], "клиент отменил после предупреждения"))
+        return {"transfer_id": tid, **tr}
+
+    @app.post("/v1/transfers/{tid}/confirm")
+    def confirm(tid: str, req: dict):
+        """Сотрудник банка проверил операцию по независимому каналу (перезвонил по номеру из договора)
+        и подтвердил, что клиент действует сам, без третьих лиц на линии."""
+        tr = transfers.get(tid) or _deny(404, "перевод не найден")
+        if tr["status"] != "приостановлен":
+            _deny(409, f"перевод в статусе «{tr['status']}», подтверждение невозможно")
+        tr["status"] = "выполнен после проверки"
+        tr["history"].append((time.strftime("%H:%M:%S"), tr["status"], req.get("checked_by", "звонок банка по номеру из договора")))
+        return {"transfer_id": tid, **tr}
+
+    @app.get("/v1/transfers/{tid}")
+    def get_transfer(tid: str):
+        return {"transfer_id": tid, **(transfers.get(tid) or _deny(404, "перевод не найден"))}
 
     @app.get("/test/build_request/{client_id}")
     def t_build(client_id: str):

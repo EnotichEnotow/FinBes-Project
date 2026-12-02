@@ -11,7 +11,9 @@
 * BANK_FEATURES — то, что банк видит сам (сумма, устройство, получатель...);
 * BRIDGE_FEATURES — флаги, которые оператор связи вернул бы банку через
   «Мост рисков» в момент перевода (идёт ли звонок, с какого номера и т.д.).
-  Содержание разговоров и номера собеседников банку не передаются.
+  Они НЕ задаются напрямую: для каждого перевода генерируется история звонков
+  абонента (биллинг), а флаги считаются функцией signals.call_flags — той же,
+  что использует сервис оператора. Поэтому признаки согласованы между собой.
 
 Типы мошенничества (столбец fraud_type):
 
@@ -26,6 +28,8 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
+
+from .signals import call_flags
 
 BANK_FEATURES = [
     "amount",
@@ -90,7 +94,6 @@ def _honest(rng: np.random.Generator, cl: pd.DataFrame, n: int) -> pd.DataFrame:
     rtype = rng.choice(3, n, p=[0.58, 0.30, 0.12])  # 0 физлицо, 1 юрлицо, 2 свой счёт
     rtype = np.where(big & (rng.random(n) < 0.7), 0, rtype)
     new_rec = (rng.random(n) < np.where(rtype == 2, 0.02, np.where(big, 0.55, 0.22))).astype(int)
-    unknown_call = rng.random(n) < 0.07  # курьеры, врачи, сервисы...
     d = pd.DataFrame(
         {
             "client_id": c.client_id,
@@ -107,15 +110,6 @@ def _honest(rng: np.random.Generator, cl: pd.DataFrame, n: int) -> pd.DataFrame:
             "remote_access_app": (rng.random(n) < 0.004).astype(int),
             "recipient_in_drop_db": (rng.random(n) < 0.0008).astype(int),
             "session_minutes": np.round(rng.gamma(2.0, 1.5, n) + big * rng.gamma(2.0, 1.5, n), 1),
-            # --- сигналы оператора ---
-            # люди нередко переводят деньги, разговаривая с родственником
-            "call_active_now": (rng.random(n) < 0.09).astype(int),
-            "unknown_call_30m": unknown_call.astype(int),
-            "unknown_call_minutes_30m": np.where(unknown_call, np.round(rng.gamma(1.5, 2.0, n), 1), 0.0),
-            "caller_risk": np.where(unknown_call, rng.choice(3, n, p=[0.84, 0.13, 0.03]), 0),
-            "unknown_calls_24h": rng.poisson(0.5, n),
-            "sim_swap_7d": (rng.random(n) < 0.012).astype(int),
-            "call_forwarding_on": (rng.random(n) < 0.025).astype(int),
             "is_fraud": 0,
             "fraud_type": "none",
         }
@@ -174,46 +168,73 @@ def _fraud(rng: np.random.Generator, cl: pd.DataFrame, n: int, mix: list[float])
             r["session_minutes"] = round(float(rng.gamma(2.0, 1.8)), 1)
             r["channel_mobile"] = int(rng.random() < 0.8)
 
-        # --- сигналы оператора ---
-        if t == "vishing_cell":
-            uc = rng.random() < 0.90
-            r["call_active_now"] = int(rng.random() < 0.72)
-            r["unknown_call_30m"] = int(uc)
-            r["unknown_call_minutes_30m"] = round(float(rng.gamma(4.0, 6.0)), 1) if uc else 0.0
-            # часть звонков с «чистых» сим-карт дропов — номер выглядит обычным
-            r["caller_risk"] = int(rng.choice(3, p=[0.40, 0.42, 0.18])) if uc else 0
-            r["unknown_calls_24h"] = 1 + int(rng.poisson(2.5))
-            r["sim_swap_7d"] = int(rng.random() < 0.02)
-            r["call_forwarding_on"] = int(rng.random() < 0.03)
-        elif t == "vishing_messenger":
-            # звонок в мессенджере оператор не видит; иногда был «прогревающий» звонок
-            uc = rng.random() < 0.22
-            r["call_active_now"] = int(rng.random() < 0.12)
-            r["unknown_call_30m"] = int(uc)
-            r["unknown_call_minutes_30m"] = round(float(rng.gamma(1.5, 2.0)), 1) if uc else 0.0
-            r["caller_risk"] = int(rng.choice(3, p=[0.6, 0.3, 0.1])) if uc else 0
-            r["unknown_calls_24h"] = int(rng.poisson(1.2))
-            r["sim_swap_7d"] = int(rng.random() < 0.015)
-            r["call_forwarding_on"] = int(rng.random() < 0.03)
-        elif t == "ato":
-            r["call_active_now"] = int(rng.random() < 0.06)
-            r["unknown_call_30m"] = int(rng.random() < 0.10)
-            r["unknown_call_minutes_30m"] = round(float(rng.gamma(1.5, 2.0)), 1) if r["unknown_call_30m"] else 0.0
-            r["caller_risk"] = int(rng.choice(3, p=[0.7, 0.2, 0.1])) if r["unknown_call_30m"] else 0
-            r["unknown_calls_24h"] = int(rng.poisson(0.8))
-            r["sim_swap_7d"] = int(rng.random() < 0.45)
-            r["call_forwarding_on"] = int(rng.random() < 0.30)
-        else:
-            uc = rng.random() < 0.08
-            r["call_active_now"] = int(rng.random() < 0.10)
-            r["unknown_call_30m"] = int(uc)
-            r["unknown_call_minutes_30m"] = round(float(rng.gamma(1.5, 2.0)), 1) if uc else 0.0
-            r["caller_risk"] = int(rng.choice(3, p=[0.84, 0.13, 0.03])) if uc else 0
-            r["unknown_calls_24h"] = int(rng.poisson(0.6))
-            r["sim_swap_7d"] = int(rng.random() < 0.012)
-            r["call_forwarding_on"] = int(rng.random() < 0.025)
         rows.append(r)
     return pd.DataFrame(rows)
+
+
+# ------------------------------------------------------------------ события звонков (биллинг оператора)
+# Флаги оператора НЕ рисуются напрямую: генерируется история звонков абонента, а флаги
+# считаются той же функцией signals.call_flags, что использует сервис оператора.
+_SCAM_CAT = (["regular", "virtual_or_intl", "spoof_suspected"], [0.40, 0.42, 0.18])
+_BG_UNKNOWN_CAT = (["regular", "virtual_or_intl", "spoof_suspected"], [0.84, 0.13, 0.03])
+
+
+def _background(rng, calls, unknown_rate=0.45, recent_unknown_p=0.05, active_p=0.09):
+    for _ in range(rng.poisson(1.2)):                         # звонки знакомым за сутки
+        calls.append((rng.uniform(0, 1440), rng.gamma(1.5, 3.0), "contact", True))
+    for _ in range(rng.poisson(unknown_rate)):                 # незнакомые номера за сутки
+        calls.append((rng.uniform(0, 1440), rng.gamma(1.5, 1.5), rng.choice(_BG_UNKNOWN_CAT[0], p=_BG_UNKNOWN_CAT[1]), False))
+    if rng.random() < recent_unknown_p:                        # курьер, врач, сервис — недавно
+        calls.append((rng.uniform(0, 40), rng.gamma(1.2, 2.0), rng.choice(["regular", "virtual_or_intl"], p=[0.9, 0.1]), False))
+    if rng.random() < active_p:                                # человек говорит по телефону во время перевода
+        if rng.random() < 0.85:
+            calls.append((rng.gamma(2.0, 4.0), None, "contact", True))
+        else:
+            calls.append((rng.gamma(2.0, 3.0), None, rng.choice(["regular", "virtual_or_intl"], p=[0.8, 0.2]), False))
+
+
+def _events(rng, kind: str):
+    """Вернуть (звонки, давность замены SIM в днях или None, переадресация)."""
+    calls: list = []
+    swap, fwd = None, False
+    if kind == "vishing_cell":
+        _background(rng, calls, unknown_rate=0.3, recent_unknown_p=0.0, active_p=0.0)
+        for _ in range(rng.poisson(1.2)):                      # «прогревающие» звонки раньше
+            calls.append((rng.uniform(40, 1440), rng.gamma(1.5, 2.0), rng.choice(_SCAM_CAT[0], p=_SCAM_CAT[1]), False))
+        d = rng.gamma(4.0, 6.0) + 3.0                          # основной звонок «службы безопасности»
+        cat = rng.choice(_SCAM_CAT[0], p=_SCAM_CAT[1])
+        u = rng.random()
+        if u < 0.72:                                           # мошенник на линии прямо сейчас
+            calls.append((d, None, cat, False))
+        elif u < 0.90:                                         # положил трубку только что
+            end = rng.uniform(0, 15)
+            calls.append((end + d, d, cat, False))
+        else:                                                  # «переведите через час» — вне окна 30 мин
+            end = rng.uniform(35, 180)
+            calls.append((end + d, d, cat, False))
+        swap = rng.uniform(0, 7) if rng.random() < 0.02 else None
+        fwd = rng.random() < 0.03
+    elif kind == "vishing_messenger":                          # звонок идёт в мессенджере — оператор его не видит
+        _background(rng, calls, unknown_rate=0.6, recent_unknown_p=0.0, active_p=0.08)
+        if rng.random() < 0.22:                                # короткий «прогревающий» сотовый звонок
+            calls.append((rng.uniform(5, 30), rng.gamma(1.5, 2.0), rng.choice(_SCAM_CAT[0], p=_SCAM_CAT[1]), False))
+        swap = rng.uniform(0, 7) if rng.random() < 0.015 else None
+        fwd = rng.random() < 0.03
+    elif kind == "ato":
+        _background(rng, calls, unknown_rate=0.5, recent_unknown_p=0.10, active_p=0.05)
+        swap = rng.uniform(0, 6) if rng.random() < 0.45 else None
+        fwd = rng.random() < 0.30
+    else:                                                      # честные переводы и «прочее»
+        _background(rng, calls)
+        swap = rng.uniform(0, 7) if rng.random() < 0.012 else None
+        fwd = rng.random() < 0.025
+    return calls, swap, fwd
+
+
+def new_recipient_sum_24h(amount, new_recipient, tx_24h):
+    """Сумма переводов новым получателям за сутки — одна формула для генератора и для API банка."""
+    return (amount * new_recipient * (1 + 0.4 * (tx_24h - 1))).round() if hasattr(amount, "round") \
+        else round(amount * new_recipient * (1 + 0.4 * (tx_24h - 1)))
 
 
 def generate(n_per_month: int = 40_000, fraud_rate: float = 0.0075, months: int = 3,
@@ -242,7 +263,9 @@ def generate(n_per_month: int = 40_000, fraud_rate: float = 0.0075, months: int 
     df["is_night"] = ((df["hour"] <= 5) | (df["hour"] >= 23)).astype(int)
     df["recipient_person"] = (df["recipient_type"] == 0).astype(int)
     df["recipient_own"] = (df["recipient_type"] == 2).astype(int)
-    df["new_recipient_sum_24h"] = (df["amount"] * df["new_recipient"] * (1 + 0.4 * (df["tx_24h"] - 1))).round()
+    df["new_recipient_sum_24h"] = new_recipient_sum_24h(df["amount"], df["new_recipient"], df["tx_24h"])
+    flags = [call_flags(*_events(rng, k)) for k in df["fraud_type"]]
+    df = pd.concat([df.reset_index(drop=True), pd.DataFrame(flags)], axis=1)
     df.insert(0, "tx_id", np.arange(len(df)))
     cols = ["tx_id", "month", "client_id"] + ALL_FEATURES + ["is_fraud", "fraud_type"]
     return df[cols]
