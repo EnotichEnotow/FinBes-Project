@@ -245,6 +245,7 @@ def write_report():
 
 def main():
     keep = "--keep" in sys.argv
+    present = "--present" in sys.argv
     print(f"Движок криптографии: {backend()}  (RB_CRYPTO=python — переключить на чистый Python)")
     print("1) Создаю учебную PKI (УЦ + сертификаты ГОСТ Р 34.10-2012)…")
     create_pki(PKI)
@@ -257,17 +258,21 @@ def main():
         setup()
         print("4) Сценарии переводов:")
         scenarios()
-        visibility()
-        print("\n5) Попытки атак:")
-        attacks()
-        latency()
-        bridge_down(procs[1])
-        write_report()
-        print("\nГотово: results/network_demo.md")
-        if keep:
-            print("Сервисы работают. Swagger банка: http://127.0.0.1:8001/docs  (Ctrl+C — остановить)")
+        if not present:
+            visibility()
+            print("\n5) Попытки атак:")
+            attacks()
+            latency()
+            if not keep:
+                bridge_down(procs[1])
+            write_report()
+            print("\nРезультаты сохранены в results/network_demo.md")
+        if keep or present:
+            print("Откройте http://127.0.0.1:8001/docs и раздел «Переводы». Для выхода нажмите Ctrl+C.", flush=True)
             while True:
                 time.sleep(1)
+    except KeyboardInterrupt:
+        print("Показ завершён.")
     finally:
         for p in procs:
             p.terminate()

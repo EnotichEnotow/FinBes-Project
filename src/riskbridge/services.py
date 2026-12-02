@@ -22,7 +22,7 @@ import numpy as np
 import pandas as pd
 import requests
 from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 from . import data as D
 from . import economics as E
@@ -67,6 +67,9 @@ class Client(BaseModel):
 
 
 class Transfer(BaseModel):
+    model_config = ConfigDict(json_schema_extra={
+        "examples": [{"client_id": "anna", "amount": 40000, "hour": 14, "session_minutes": 6}]
+    })
     client_id: str
     amount: float
     new_recipient: int = 1
@@ -308,7 +311,9 @@ def _train_models(seed: int = 42):
 
 
 def create_bank_app(name: str = "Банк-Б") -> FastAPI:
-    app = FastAPI(title=f"{name}: антифрод банка")
+    app = FastAPI(title=f"{name} · проверка перевода",
+                  description="Откройте «Проверить перевод», нажмите Try it out, затем Execute. В ответе появятся статус и номер перевода.",
+                  openapi_tags=[{"name": "Переводы"}])
     cfg = load_pki(PKI, f"bank:{name}")
     me = Identity.from_json(cfg["identity"])
     route_key = unb64(cfg["route_key"])
@@ -367,8 +372,9 @@ def create_bank_app(name: str = "Банк-Б") -> FastAPI:
                                 "итого": round(1000 * (t3 - t0))})
         return flags, info
 
-    @app.post("/v1/transfers")
+    @app.post("/v1/transfers", tags=["Переводы"], summary="Проверить перевод")
     def transfer(t: Transfer):
+        """На подготовленном стенде пример заполнен для Анны. Скопируйте transfer_id из ответа, чтобы открыть историю или отменить перевод на паузе."""
         c = clients.get(t.client_id)
         if not c:
             _deny(404, "клиент не найден")
@@ -431,7 +437,7 @@ def create_bank_app(name: str = "Банк-Б") -> FastAPI:
             "client_message": client_message(resp_obj) if status == "приостановлен" else None,
         }
 
-    @app.post("/v1/transfers/{tid}/cancel")
+    @app.post("/v1/transfers/{tid}/cancel", tags=["Переводы"], summary="Отменить перевод на паузе")
     def cancel(tid: str):
         """Клиент прочитал предупреждение и отменил перевод — деньги остаются на счёте."""
         tr = transfers.get(tid) or _deny(404, "перевод не найден")
@@ -441,7 +447,7 @@ def create_bank_app(name: str = "Банк-Б") -> FastAPI:
         tr["history"].append((time.strftime("%H:%M:%S"), tr["status"], "клиент отменил после предупреждения"))
         return {"transfer_id": tid, **tr}
 
-    @app.post("/v1/transfers/{tid}/confirm")
+    @app.post("/v1/transfers/{tid}/confirm", tags=["Переводы"], summary="Подтвердить перевод после проверки банком")
     def confirm(tid: str, req: dict):
         """Сотрудник банка проверил операцию по независимому каналу (перезвонил по номеру из договора)
         и подтвердил, что клиент действует сам, без третьих лиц на линии."""
@@ -452,7 +458,7 @@ def create_bank_app(name: str = "Банк-Б") -> FastAPI:
         tr["history"].append((time.strftime("%H:%M:%S"), tr["status"], req.get("checked_by", "звонок банка по номеру из договора")))
         return {"transfer_id": tid, **tr}
 
-    @app.get("/v1/transfers/{tid}")
+    @app.get("/v1/transfers/{tid}", tags=["Переводы"], summary="Посмотреть статус и историю перевода")
     def get_transfer(tid: str):
         return {"transfer_id": tid, **(transfers.get(tid) or _deny(404, "перевод не найден"))}
 
