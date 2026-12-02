@@ -1,0 +1,10 @@
+numpy>=1.26
+pandas>=2.1
+scikit-learn>=1.4
+matplotlib>=3.8
+gostcrypto>=1.2.5
+fastapi>=0.110
+uvicorn>=0.29
+requests>=2.31
+jupyter>=1.0
+pytest>=8.0
